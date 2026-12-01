@@ -46,7 +46,7 @@ internal class MainActivity : Activity() {
         body.addView(status)
         pairGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         pairGroup.addView(TextView(this).apply {
-            text = "On the same Wi-Fi, open FlashClip Pair Phone from the Windows Start menu. Then tap Find Windows."
+            text = "On the same Wi-Fi, open FlashClip on Windows and click Generate pairing words. Then tap Find Windows here."
         })
         wordGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         words = List(3) { index ->
@@ -123,7 +123,7 @@ internal class MainActivity : Activity() {
 
     private fun forget() {
         AlertDialog.Builder(this)
-            .setMessage("Remove the saved computer from this phone? To remove it on Windows too, run FlashClip.cmd revoke.")
+            .setMessage("Remove the saved computer from this phone? To remove it on Windows too, open FlashClip and click Remove phone.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Forget") { _, _ ->
                 engine.forget { result ->

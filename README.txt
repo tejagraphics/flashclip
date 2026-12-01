@@ -1,4 +1,4 @@
-FlashClip 1.2 source
+FlashClip 1.3 source
 ====================
 
 Android shares files to the native Windows background receiver on a local
@@ -21,6 +21,8 @@ To build the optional per-user installer, use Inno Setup 7.
 
 Use FlashClip.cmd with the portable EXE for command-line controls. Both
 are included in the installer. Run FlashClip.cmd help to see the commands.
+Run FlashClip.exe to open Setup, or FlashClip.exe run for the background
+receiver. Setup and the receiver run in separate processes.
 
 Test the Windows receiver
 -------------------------

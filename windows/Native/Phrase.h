@@ -16,6 +16,7 @@ public:
     bool advance(LONG from, LONG to) const;
     void show(const Phrase& words) const;
     void interact() const;
+    std::wstring display() const;
 
 private:
     struct Shared { ULONGLONG expires; DWORD process; volatile LONG stage; Phrase words; };

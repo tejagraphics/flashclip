@@ -97,6 +97,16 @@ bool PairConsole::advance(LONG from, LONG to) const {
 }
 void PairConsole::show(const Phrase& phrase) const { data->words = phrase; }
 
+std::wstring PairConsole::display() const {
+    std::string result;
+    for (const auto index : data->words) {
+        if (index >= std::size(words)) return {};
+        if (!result.empty()) result += "   ";
+        result += words[index];
+    }
+    return wide(result);
+}
+
 void PairConsole::interact() const {
     print("On Android, open FlashClip and tap Find Windows. Keep this window open.\r\n");
     bool displayed = false, prompted = false;

@@ -3,6 +3,7 @@
 #include "State.h"
 #include "Tls.h"
 #include <process.h>
+#include <memory>
 
 namespace {
 constexpr unsigned tcpPort = 45881, discoveryPort = 45882;
@@ -445,11 +446,186 @@ void launchReceiver(const std::wstring& root, bool test) {
     CloseHandle(process.hProcess);
 }
 
+class SetupWindow {
+public:
+    explicit SetupWindow(State& state) : state(state) {}
+    int open() {
+        Handle instance(CreateMutexW(nullptr, FALSE, (state.objectPrefix + L".Setup").c_str()));
+        const auto alreadyOpen = GetLastError() == ERROR_ALREADY_EXISTS;
+        ensure(instance.valid(), "Could not reserve the setup window.");
+        if (alreadyOpen) {
+            if (const auto existing = FindWindowW(L"FlashClipSetup", nullptr)) {
+                ShowWindow(existing, SW_RESTORE);
+                SetForegroundWindow(existing);
+            }
+            return 0;
+        }
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
+        WNDCLASSW cls{};
+        cls.lpfnWndProc = procedure;
+        cls.hInstance = GetModuleHandleW(nullptr);
+        cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        cls.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        cls.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+        cls.lpszClassName = L"FlashClipSetup";
+        ensure(RegisterClassW(&cls), "Could not register the setup window.");
+        const auto dpi = GetDpiForSystem();
+        RECT size{0, 0, MulDiv(456, dpi, 96), MulDiv(324, dpi, 96)};
+        constexpr DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        AdjustWindowRectExForDpi(&size, style, FALSE, 0, dpi);
+        window = CreateWindowExW(0, cls.lpszClassName, L"FlashClip Setup", style,
+            CW_USEDEFAULT, CW_USEDEFAULT, size.right-size.left, size.bottom-size.top, nullptr, nullptr, cls.hInstance, this);
+        ensure(window != nullptr, "Could not open FlashClip Setup.");
+        device = control(L"STATIC", L"", 20, 17, 416, 22, 9, SS_ENDELLIPSIS);
+        receiverStatus = control(L"STATIC", L"", 20, 44, 416, 22, 10);
+        status = control(L"STATIC", L"", 20, 80, 416, 48, 11);
+        phrase = control(L"EDIT", L"", 20, 130, 416, 28, 8, ES_READONLY | ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP);
+        start = control(L"BUTTON", L"&Generate pairing words", 20, 171, 170, 31, 1, WS_TABSTOP);
+        approve = control(L"BUTTON", L"&Approve phone", 198, 171, 117, 31, 2, WS_TABSTOP);
+        remove = control(L"BUTTON", L"&Remove phone", 323, 171, 113, 31, 3, WS_TABSTOP);
+        cancel = control(L"BUTTON", L"&Cancel pairing", 20, 210, 170, 29, 4, WS_TABSTOP);
+        toggleReceiver = control(L"BUTTON", L"", 20, 270, 170, 30, 5, WS_TABSTOP);
+        toggleReceive = control(L"BUTTON", L"", 198, 270, 155, 30, 6, WS_TABSTOP);
+        refresh(true);
+        ensure(SetTimer(window, 1, 200, nullptr) != 0, "Could not start the setup window timer.");
+        ShowWindow(window, SW_SHOWNORMAL);
+        MSG message{};
+        while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+            if (message.message == WM_KEYDOWN && message.wParam == 'Y' && pairing &&
+                pairing->valid() && pairing->step() == PairPhoneReady) {
+                SendMessageW(window, WM_COMMAND, 2, 0);
+                continue;
+            }
+            if (!IsDialogMessageW(window, &message)) {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+        return 0;
+    }
+private:
+    State& state;
+    HWND window{}, device{}, receiverStatus{}, status{}, phrase{}, start{}, approve{}, remove{}, cancel{};
+    HWND toggleReceiver{}, toggleReceive{};
+    std::unique_ptr<PairConsole> pairing;
+    Config config;
+    std::wstring notice;
+    std::wstring deviceText, statusText, receiverText;
+    ULONGLONG nextPoll = 0;
+    bool running = false;
+    LONG shown = 0;
+
+    HWND control(const wchar_t* kind, const wchar_t* label, int x, int y, int w, int h, int id, DWORD style = 0) {
+        const auto dpi = GetDpiForWindow(window);
+        const auto scale = [dpi](int n) { return MulDiv(n, dpi, 96); };
+        auto item = CreateWindowExW(0, kind, label, WS_CHILD | WS_VISIBLE | style, scale(x), scale(y), scale(w), scale(h),
+            window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), nullptr, nullptr);
+        ensure(item != nullptr, "Could not create a setup control.");
+        SendMessageW(item, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+        return item;
+    }
+    void closePairing() {
+        if (!pairing) return;
+        const auto step = pairing->step();
+        if (step < PairFinishing) pairing->advance(step, PairClosed);
+        pairing.reset();
+        shown = 0;
+        SetWindowTextW(phrase, L"");
+    }
+    void refresh(bool force = false) {
+        if (force || GetTickCount64() >= nextPoll) {
+            nextPoll = GetTickCount64() + 1000;
+            config = state.settings();
+            Handle receiver(OpenMutexW(SYNCHRONIZE, FALSE, (state.objectPrefix + L".Run").c_str()));
+            running = receiver.valid();
+            const auto text = config.paired ? L"Paired phone: " + wide(config.name) : L"No phone paired";
+            if (text != deviceText) SetWindowTextW(device, (deviceText = text).c_str());
+            const auto label = std::wstring(running ? L"Receiver running" : L"Receiver stopped") +
+                (config.enabled ? L"  |  Transfers enabled" : L"  |  Transfers paused");
+            if (label != receiverText) {
+                SetWindowTextW(receiverStatus, (receiverText = label).c_str());
+                SetWindowTextW(toggleReceiver, running ? L"&Stop receiver" : L"&Start receiver");
+                SetWindowTextW(toggleReceive, config.enabled ? L"&Pause transfers" : L"Resume &transfers");
+            }
+        }
+        const auto step = pairing ? pairing->step() : 0;
+        if (pairing && (step == PairDone || step == PairClosed || (!pairing->valid() && step != PairFinishing))) {
+            notice = step == PairDone ? L"Phone paired. You can close this window." :
+                L"Pairing ended. Click Generate pairing words to try again.";
+            closePairing();
+        }
+        const auto current = pairing ? pairing->step() : 0;
+        if (current != shown) {
+            shown = current;
+            if (current >= PairWords && current <= PairFinishing)
+                SetWindowTextW(phrase, pairing->display().c_str());
+        }
+        const wchar_t* instruction = current == PairPhoneReady ? L"Click Approve phone only after Android says the words match." :
+            current >= PairApproved ? L"Finishing pairing…" :
+            current >= PairWords ? L"Type these three words into FlashClip on Android, one per box." :
+            current ? L"On Android, open FlashClip and tap Find Windows. The words will appear here." :
+            config.paired ? L"Your phone can share files with this PC." : L"Click Generate pairing words to add a phone.";
+        const auto message = !pairing && !notice.empty() ? notice : std::wstring(instruction);
+        if (message != statusText) SetWindowTextW(status, (statusText = message).c_str());
+        EnableWindow(start, !pairing && !config.paired);
+        EnableWindow(approve, current == PairPhoneReady);
+        EnableWindow(remove, config.paired && !pairing);
+        EnableWindow(cancel, pairing && current < PairFinishing);
+        EnableWindow(toggleReceiver, !pairing);
+    }
+    void command(int id) {
+        notice.clear();
+        if (id == 1 && !pairing && !state.settings().paired) {
+            Handle receiver(OpenMutexW(SYNCHRONIZE, FALSE, (state.objectPrefix + L".Run").c_str()));
+            pairing = std::make_unique<PairConsole>(state.objectPrefix, true);
+            if (!receiver.valid()) launchReceiver(state.root, state.test);
+        } else if (id == 2 && pairing && pairing->valid()) {
+            pairing->advance(PairPhoneReady, PairApproved);
+        } else if (id == 3 && state.settings().paired && MessageBoxW(window,
+            L"Remove the paired phone? It will need to pair again to send files.", L"FlashClip",
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES) {
+            state.revoke();
+            Handle event(OpenEventW(EVENT_MODIFY_STATE, FALSE, (state.objectPrefix + L".Changed").c_str()));
+            if (event.valid()) SetEvent(event.value);
+            notice = L"Phone removed.";
+        } else if (id == 4) {
+            closePairing();
+            notice = L"Pairing cancelled.";
+        } else if (id == 5 && !pairing) {
+            Handle event(OpenEventW(EVENT_MODIFY_STATE, FALSE, (state.objectPrefix + L".Stop").c_str()));
+            if (event.valid()) SetEvent(event.value);
+            else launchReceiver(state.root, state.test);
+        } else if (id == 6) {
+            state.configure(!state.settings().enabled, 0, false);
+        }
+        refresh(true);
+    }
+    static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
+        if (message == WM_NCCREATE) SetWindowLongPtrW(hwnd, GWLP_USERDATA,
+            reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams));
+        auto self = reinterpret_cast<SetupWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (self) {
+            try {
+                if (message == WM_COMMAND && HIWORD(wp) == BN_CLICKED) { self->command(LOWORD(wp)); return 0; }
+                if (message == WM_TIMER) { self->refresh(); return 0; }
+                if (message == WM_DESTROY) { self->closePairing(); PostQuitMessage(0); return 0; }
+            } catch (const std::exception& error) {
+                KillTimer(hwnd, 1);
+                self->closePairing();
+                MessageBoxW(hwnd, wide(error.what()).c_str(), L"FlashClip", MB_OK | MB_ICONERROR);
+                DestroyWindow(hwnd);
+                return 0;
+            }
+        }
+        return DefWindowProcW(hwnd, message, wp, lp);
+    }
+};
+
 int commandLine(int count, wchar_t** args) {
     const bool test = count >= 3 && std::wstring_view(args[1]) == L"--test";
     const auto root = test ? std::wstring(args[2]) : installationRoot();
     const int index = test ? 3 : 1;
-    const std::wstring_view command = count > index ? args[index] : L"run";
+    const std::wstring_view command = count > index ? args[index] : L"setup";
     const auto prefix = prefixFor(root, test);
     if (command == L"run") return run(root, test);
     if (command == L"stop") {
@@ -459,7 +635,7 @@ int commandLine(int count, wchar_t** args) {
         return 0;
     }
     if (command == L"help") {
-        print("FlashClip commands: pair, status, start, stop, pause, resume, limit <MiB>, revoke.\r\n");
+        print("FlashClip commands: setup, pair, status, start, stop, pause, resume, limit <MiB>, revoke.\r\n");
         return 0;
     }
     Handle running(OpenMutexW(SYNCHRONIZE, FALSE, (prefix + L".Run").c_str()));
@@ -469,6 +645,7 @@ int commandLine(int count, wchar_t** args) {
         return 0;
     }
     State state(root, test);
+    if (command == L"setup") return SetupWindow(state).open();
     if (command == L"pair") {
         ensure(!state.settings().paired, "A phone is already paired. Use revoke to remove its access.");
         PairConsole console(state.objectPrefix, true);
@@ -509,7 +686,11 @@ int commandLine(int count, wchar_t** args) {
 int wmain(int argc, wchar_t** argv) {
     try { return commandLine(argc, argv); }
     catch (const std::exception& error) {
-        try { print(std::string("FlashClip: ") + error.what() + "\r\n"); }
+        try {
+            if (argc == 1 || std::wstring_view(argv[argc - 1]) == L"setup")
+                MessageBoxW(nullptr, wide(error.what()).c_str(), L"FlashClip", MB_OK | MB_ICONERROR);
+            else print(std::string("FlashClip: ") + error.what() + "\r\n");
+        }
         catch (...) { }
         return 1;
     }

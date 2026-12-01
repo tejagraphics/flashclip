@@ -138,7 +138,7 @@ internal class LinkEngine(private val context: Context) {
                     }
                     checkPairing(pending)
                     pairStage = PairStage.Approval
-                    pairHint = "Words matched. Press Y in the Windows pairing window."
+                    pairHint = "Words matched. Approve this phone in the Windows pairing window."
                     notifyListeners()
                     socket.soTimeout = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1).toInt()
                     wire.output.writeByte(1)

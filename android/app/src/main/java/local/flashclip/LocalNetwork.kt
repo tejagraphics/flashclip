@@ -60,7 +60,7 @@ internal class LocalNetwork(context: Context, private val changed: (Network?) ->
             } catch (failure: IOException) { error = failure }
         }
         throw LinkUnavailable(
-            if (selector == null) "Open FlashClip Pair Phone on Windows and connect both devices to the same Wi-Fi."
+            if (selector == null) "Click Generate pairing words on Windows and connect both devices to the same Wi-Fi."
             else if (error == null) "Windows is unreachable. Check Wi-Fi and make sure FlashClip is running."
             else "Could not reach FlashClip on the local network."
         )

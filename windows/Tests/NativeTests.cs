@@ -125,10 +125,26 @@ internal static class NativeTests
             var (port, discovery) = await Ports(receiver, path);
             await using (var unsolicited = await TestClient.Open(port, _ => true))
                 Check(!await unsolicited.TryBeginWordPairing(), "pairing is closed by default");
-            using var console = Start(executable, path, "pair");
-            async Task<string> ReadConsole() => await console.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(6))
-                ?? throw new InvalidOperationException("Pairing console closed early.");
-            Check((await ReadConsole()).Contains("Find Windows"), "Windows pairing window ready");
+            using var setup = Start(executable, path, "setup");
+            IntPtr window = IntPtr.Zero;
+            await WaitFor(() =>
+            {
+                window = FindWindow("FlashClipSetup", "FlashClip Setup");
+                return window != IntPtr.Zero && GetDlgItem(window, 6) != IntPtr.Zero;
+            }, "Windows setup window is ready");
+            Check(Text(window, 9) == "No phone paired", "setup displays pairing status");
+            Click(window, 6);
+            await WaitFor(() => Text(window, 10).Contains("Transfers paused"), "pause transfers in setup");
+            Click(window, 6);
+            await WaitFor(() => Text(window, 10).Contains("Transfers enabled"), "resume transfers in setup");
+            Click(window, 1);
+            await WaitFor(() => Text(window, 11).Contains("Find Windows"), "generate words in setup");
+            Click(window, 4);
+            await WaitFor(() => Text(window, 11).Contains("cancelled"), "cancel pairing in setup");
+            await using (var cancelled = await TestClient.Open(port, _ => true))
+                Check(!await cancelled.TryBeginWordPairing(), "cancellation closes the invitation");
+            Click(window, 1);
+            await WaitFor(() => Text(window, 11).Contains("Find Windows"), "reopen pairing in setup");
             using var udp = new UdpClient();
             var nonce = RandomNumberGenerator.GetBytes(16);
             byte[] request = [.. "FCLQ2"u8, .. nonce];
@@ -146,27 +162,87 @@ internal static class NativeTests
             {
                 pairing.Token = await phone.PairWords(async expected =>
                 {
-                    Check((await ReadConsole()).Contains("three words"), "Windows displays three words");
-                    _ = await ReadConsole();
-                    var displayed = (await ReadConsole()).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                    await WaitFor(() => Text(window, 8).Length > 0, "Windows displays three words");
+                    var displayed = Text(window, 8).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
                     Check(displayed.SequenceEqual(expected), "both peers derive the same ordered phrase");
                     await using var intruder = await TestClient.Open(port, pairing.Matches);
                     Check(!await intruder.TryBeginWordPairing(), "one attempt per Windows pairing window");
                 }, async () =>
                 {
-                    _ = await ReadConsole();
-                    Check((await ReadConsole()).Contains("Press Y only"), "Windows displays an explicit approval prompt");
-                    await console.StandardInput.WriteLineAsync("y");
-                    await console.StandardInput.FlushAsync();
+                    await WaitFor(() => IsWindowEnabled(GetDlgItem(window, 2)), "Windows requests explicit approval");
+                    Click(window, 2);
                 });
             }
-            Check((await ReadConsole()) == "Phone paired.", "Windows reports success");
-            await console.WaitForExitAsync();
+            await WaitFor(() => Text(window, 9).Contains("Word pairing test"), "Windows shows the paired phone");
             await using var saved = await TestClient.Open(port, pairing.Matches);
             Check(await saved.Authenticate(pairing.Token), "word-paired phone reconnects via the saved token");
-            Console.WriteLine("PASS word discovery, identical three-word display, one attempt, local approval and reconnect.");
+            Click(window, 3);
+            IntPtr confirm = IntPtr.Zero;
+            await WaitFor(() =>
+            {
+                confirm = FindWindow("#32770", "FlashClip");
+                return confirm != IntPtr.Zero && GetDlgItem(confirm, 6) != IntPtr.Zero;
+            }, "setup asks before removing the phone");
+            Click(confirm, 6);
+            await WaitFor(() => Text(window, 9) == "No phone paired", "phone is removed in setup");
+            await using (var revoked = await TestClient.Open(port, pairing.Matches))
+                Check(!await revoked.Authenticate(pairing.Token), "removing the phone invalidates its token");
+            Check(PostMessage(window, 0x10, IntPtr.Zero, IntPtr.Zero), "close setup");
+            await setup.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Check(!receiver.HasExited, "closing setup leaves receiver running");
+            Console.WriteLine("PASS Windows setup controls, pairing, cancellation, approval, removal, pause and resume, and background operation.");
+            using var controls = Start(executable, path, "setup");
+            try
+            {
+                await WaitFor(() =>
+                {
+                    window = FindWindow("FlashClipSetup", "FlashClip Setup");
+                    return window != IntPtr.Zero && Text(window, 10).Contains("Receiver running");
+                }, "receiver status when reopening setup");
+                Click(window, 5);
+                await receiver.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(8));
+                await WaitFor(() => Text(window, 10).Contains("Receiver stopped"), "stop receiver from setup");
+                Click(window, 5);
+                await WaitFor(() => Text(window, 10).Contains("Receiver running"), "start receiver from setup");
+                Click(window, 5);
+                await WaitFor(() => Text(window, 10).Contains("Receiver stopped"), "stop restarted receiver");
+                Console.WriteLine("PASS start and stop receiver from Windows Setup.");
+            }
+            finally
+            {
+                if (!controls.HasExited)
+                {
+                    PostMessage(window, 0x10, IntPtr.Zero, IntPtr.Zero);
+                    await controls.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                }
+                await Command(executable, path, "stop");
+            }
         }
         finally { await Stop(receiver, executable, path); }
+    }
+
+    private static async Task WaitFor(Func<bool> condition, string check)
+    {
+        for (var attempt = 0; attempt < 60; ++attempt)
+        {
+            if (condition()) return;
+            await Task.Delay(75);
+        }
+        Check(false, check);
+    }
+
+    private static void Click(IntPtr window, int id)
+    {
+        var item = GetDlgItem(window, id);
+        Check(item != IntPtr.Zero && IsWindowEnabled(item) &&
+            PostMessage(window, 0x111, new IntPtr(id), item), $"click setup button {id}");
+    }
+
+    private static string Text(IntPtr window, int id)
+    {
+        var buffer = new StringBuilder(1024);
+        SendMessage(GetDlgItem(window, id), 0x0d, new IntPtr(buffer.Capacity), buffer);
+        return buffer.ToString();
     }
 
     private static async Task Migration(string executable, string root)
@@ -291,4 +367,14 @@ internal static class NativeTests
     private static extern bool K32GetProcessMemoryInfo(IntPtr process, ref MemoryCounters counters, uint size);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern uint RegisterClipboardFormat(string name);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string className, string title);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool PostMessage(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wparam, StringBuilder text);
 }
