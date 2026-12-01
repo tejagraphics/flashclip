@@ -49,7 +49,7 @@ internal class LocalNetwork(context: Context, private val changed: (Network?) ->
         return if (addresses.isEmpty()) null else Route(network, addresses)
     }
 
-    fun discover(selector: ByteArray): List<Endpoint> {
+    fun discover(selector: ByteArray? = null): List<Endpoint> {
         val candidates = routes()
         if (candidates.isEmpty()) throw LinkUnavailable("Connect this phone to the same Wi-Fi as Windows.")
         var error: IOException? = null
@@ -60,14 +60,17 @@ internal class LocalNetwork(context: Context, private val changed: (Network?) ->
             } catch (failure: IOException) { error = failure }
         }
         throw LinkUnavailable(
-            if (error == null) "Windows is unreachable. Check Wi-Fi and make sure FlashClip is running."
+            if (selector == null) "Open FlashClip Pair Phone on Windows and connect both devices to the same Wi-Fi."
+            else if (error == null) "Windows is unreachable. Check Wi-Fi and make sure FlashClip is running."
             else "Could not reach FlashClip on the local network."
         )
     }
 
-    private fun probe(route: Route, selector: ByteArray): List<Endpoint> {
+    private fun probe(route: Route, selector: ByteArray?): List<Endpoint> {
         val nonce = randomBytes(16)
-        val probe = DISCOVERY_QUERY + nonce + selector
+        val query = if (selector == null) "FCLQ2".toByteArray(Charsets.US_ASCII) else DISCOVERY_QUERY
+        val answer = if (selector == null) "FCLR2".toByteArray(Charsets.US_ASCII) else DISCOVERY_ANSWER
+        val probe = query + nonce + (selector ?: byteArrayOf())
         val broadcasts = route.addresses.mapNotNull { broadcast(it) }.distinct()
         if (broadcasts.isEmpty()) return emptyList()
         DatagramSocket(null).use { socket ->
@@ -84,7 +87,7 @@ internal class LocalNetwork(context: Context, private val changed: (Network?) ->
                     val packet = DatagramPacket(data, data.size)
                     try { socket.receive(packet) } catch (_: SocketTimeoutException) { break }
                     if (packet.port != DISCOVERY_PORT || packet.length !in 23..256) continue
-                    if (!data.copyOfRange(0, 5).contentEquals(DISCOVERY_ANSWER) ||
+                    if (!data.copyOfRange(0, 5).contentEquals(answer) ||
                         !data.copyOfRange(5, 21).contentEquals(nonce)) continue
                     val port = ((data[21].toInt() and 255) shl 8) or (data[22].toInt() and 255)
                     if (port == 0 || packet.address !is Inet4Address ||

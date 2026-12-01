@@ -317,6 +317,17 @@ Token State::claim(const Invitation& expected, const std::string& name) {
     ensure(!config.paired && current.expires && current.expires == expected.expires
         && equalSecret(current.secret.data(), expected.secret.data(), current.secret.size()),
         "Pairing code expired or was already used.");
+    return savePair(config, name);
+}
+
+Token State::claimWords(const std::string& name) {
+    MutexGuard lock(gate.value);
+    auto config = readConfig();
+    ensure(!config.paired, "A phone is already paired.");
+    return savePair(config, name);
+}
+
+Token State::savePair(Config& config, const std::string& name) const {
     randomBytes(config.token.data(), static_cast<ULONG>(config.token.size()));
     config.paired = true;
     config.name = name;

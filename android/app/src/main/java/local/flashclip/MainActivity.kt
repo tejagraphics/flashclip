@@ -6,6 +6,8 @@ import android.os.Bundle
 import android.os.Build
 import android.text.InputType
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -18,10 +20,12 @@ internal class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var pairGroup: LinearLayout
     private lateinit var pairedGroup: LinearLayout
-    private lateinit var code: EditText
+    private lateinit var words: List<EditText>
+    private lateinit var wordGroup: LinearLayout
     private lateinit var pair: Button
+    private lateinit var cancel: Button
     private lateinit var keep: Switch
-    private var busy = false
+    private var lastStage = LinkEngine.PairStage.Idle
     private val updater: () -> Unit = { update() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,17 +46,39 @@ internal class MainActivity : Activity() {
         body.addView(status)
         pairGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         pairGroup.addView(TextView(this).apply {
-            text = "Connect both devices to the same Wi-Fi. Open FlashClip Pair Phone from the Windows Start menu."
+            text = "On the same Wi-Fi, open FlashClip Pair Phone from the Windows Start menu. Then tap Find Windows."
         })
-        code = EditText(this).apply {
-            hint = "One-time pairing code"
-            setSingleLine(true)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        wordGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        words = List(3) { index ->
+            EditText(this).apply {
+                id = View.generateViewId()
+                hint = "Word " + (index + 1)
+                setSingleLine(true)
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                filters = arrayOf(android.text.InputFilter.LengthFilter(90))
+                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+                imeOptions = if (index < 2) EditorInfo.IME_ACTION_NEXT else EditorInfo.IME_ACTION_DONE
+                if (index == 2) setOnEditorActionListener { _, action, _ ->
+                    if (action == EditorInfo.IME_ACTION_DONE) { submitWords(); true } else false
+                }
+                wordGroup.addView(this)
+            }
         }
-        pairGroup.addView(code)
-        pair = Button(this).apply { text = "Pair with Windows"; setOnClickListener { beginPairing() } }
+        words.zipWithNext().forEach { (first, next) -> first.nextFocusForwardId = next.id; first.nextFocusDownId = next.id }
+        wordGroup.addView(TextView(this).apply { text = "One word per box. To paste all three, use the first box." })
+        pairGroup.addView(wordGroup)
+        pair = Button(this).apply {
+            setOnClickListener {
+                if (engine.pairStage == LinkEngine.PairStage.Words) submitWords()
+                else {
+                    val name = Build.MODEL.filterNot(Char::isISOControl).trim().take(30).ifEmpty { "Android phone" }
+                    engine.pair(name)
+                }
+            }
+        }
         pairGroup.addView(pair)
+        cancel = Button(this).apply { text = "Cancel pairing"; setOnClickListener { engine.cancelPairing() } }
+        pairGroup.addView(cancel)
         body.addView(pairGroup)
 
         pairedGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -86,25 +112,18 @@ internal class MainActivity : Activity() {
         super.onStop()
     }
 
-    private fun beginPairing() {
-        if (busy) return
-        busy = true
-        update()
-        val name = Build.MODEL.filterNot(Char::isISOControl).trim().take(30).ifEmpty { "Android phone" }
-        engine.pair(code.text.toString(), name) { result ->
-            if (isDestroyed || isFinishing) return@pair
-            busy = false
-            result.onSuccess {
-                code.text.clear()
-                if (hasWindowFocus()) startLink()
-            }.onFailure { showError(it.message ?: "Pairing failed.") }
-            update()
+    private fun submitWords() {
+        val entered = words.map { it.text.toString() }
+        if (entered.first().isBlank()) {
+            words.first().requestFocus()
+            return
         }
+        engine.enterWords(entered)
     }
 
     private fun forget() {
         AlertDialog.Builder(this)
-            .setMessage("Remove the saved computer from this phone? Revoke the phone from the Windows tray to close its pairing there.")
+            .setMessage("Remove the saved computer from this phone? To remove it on Windows too, run FlashClip.cmd revoke.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Forget") { _, _ ->
                 engine.forget { result ->
@@ -123,12 +142,25 @@ internal class MainActivity : Activity() {
 
     private fun update() {
         val paired = engine.laptop != null
-        status.text = if (busy) "Pairing with Windows…" else engine.status
+        val stage = engine.pairStage
+        status.text = if (paired || engine.pairHint.isEmpty()) engine.status else engine.pairHint
         pairGroup.visibility = if (paired) View.GONE else View.VISIBLE
         pairedGroup.visibility = if (paired) View.VISIBLE else View.GONE
         keep.isChecked = engine.keepReady
-        pair.isEnabled = !busy
-        code.isEnabled = !busy
+        wordGroup.visibility = if (stage == LinkEngine.PairStage.Words) View.VISIBLE else View.GONE
+        pair.text = if (stage == LinkEngine.PairStage.Words) "Check words" else "Find Windows"
+        pair.visibility = if (stage == LinkEngine.PairStage.Words || stage == LinkEngine.PairStage.Idle) View.VISIBLE else View.GONE
+        cancel.visibility = if (stage == LinkEngine.PairStage.Idle) View.GONE else View.VISIBLE
+        if (lastStage != stage) {
+            if (stage == LinkEngine.PairStage.Words) words.first().requestFocus()
+            else if (lastStage == LinkEngine.PairStage.Words) {
+                val keyboard = getSystemService(InputMethodManager::class.java)
+                keyboard.hideSoftInputFromWindow(wordGroup.windowToken, 0)
+                words.forEach { it.text.clear() }
+            }
+            if (paired && stage == LinkEngine.PairStage.Idle && engine.keepReady) startLink()
+            lastStage = stage
+        }
     }
 
     private fun showError(message: String) {

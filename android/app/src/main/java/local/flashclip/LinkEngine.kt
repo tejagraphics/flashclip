@@ -5,7 +5,6 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Base64
 import java.io.Closeable
 import java.io.EOFException
 import java.io.IOException
@@ -14,6 +13,7 @@ import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -23,6 +23,19 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509TrustManager
 
 internal class LinkEngine(private val context: Context) {
+    private class PairAttempt {
+        val words = LinkedBlockingQueue<List<String>>(1)
+        @Volatile var cancelled = false
+        @Volatile var socket: SSLSocket? = null
+    }
+
+    enum class PairStage { Idle, Finding, Words, Approval }
+    @Volatile var pairStage = PairStage.Idle
+        private set
+    @Volatile var pairHint = ""
+        private set
+    private var attempt: PairAttempt? = null
+
     private class Link(val endpoint: Endpoint, val socket: SSLSocket, val wire: Wire) : Closeable {
         @Volatile var progress = SystemClock.elapsedRealtime()
         override fun close() { runCatching { socket.close() } }
@@ -70,54 +83,102 @@ internal class LinkEngine(private val context: Context) {
         }
     }
 
-    fun pair(code: String, name: String, done: (Result<Unit>) -> Unit) {
+    fun pair(name: String) {
+        if (attempt != null || laptop != null) return
+        val pending = PairAttempt()
+        attempt = pending
+        pairStage = PairStage.Finding
+        pairHint = "Looking for Windows…"
+        notifyListeners()
         worker.execute {
             val result = runCatching {
-                if (laptop != null) throw IOException("Forget the current computer before pairing another.")
-                val decoded = try {
-                    Base64.decode(code.filterNot(Char::isWhitespace), Base64.URL_SAFE or Base64.NO_WRAP)
-                } catch (_: IllegalArgumentException) { throw IOException("Enter the one-time pairing code from Windows.") }
-                if (decoded.size != 20) throw IOException("Enter the one-time pairing code from Windows.")
-                val selector = decoded.copyOfRange(0, 4)
-                val secret = decoded.copyOfRange(4, 20)
-                val endpoints = network.discover(selector)
-                var failure: Exception = LinkUnavailable("Windows could not complete pairing.")
-                for (endpoint in endpoints) {
-                    try {
-                        secure(endpoint, null).use { socket ->
-                            val cert = socket.session.peerCertificates[0] as X509Certificate
-                            val pin = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
-                            if (!equal(pin.copyOf(4), selector)) throw IOException("Windows identity did not match the code.")
-                            val wire = Wire(socket)
-                            val challenge = randomBytes(16)
-                            wire.output.write(HELLO)
-                            wire.output.writeByte(1)
-                            wire.output.write(challenge)
-                            wire.output.flush()
-                            wire.response()
-                            val nonce = wire.bytes(16)
-                            if (!equal(wire.bytes(32), proof(secret, true, challenge, nonce, pin)))
-                                throw IOException("The code did not authenticate Windows. Open a new pairing code and try again.")
-                            wire.output.write(proof(secret, false, challenge, nonce, pin))
-                            wire.string(name, 128)
-                            wire.output.flush()
-                            val computer = wire.response()
-                            val paired = Laptop(pin, wire.bytes(32), computer)
-                            store.save(paired)
-                            laptop = paired
-                            keepReady = true
-                            revoked = false
-                            cached = endpoint
-                            retryAt = 0
-                            setStatus("Connecting to " + paired.name)
+                val endpoints = network.discover()
+                if (endpoints.size != 1) throw IOException("Close the pairing windows on the other computers and try again.")
+                val endpoint = endpoints.single()
+                checkPairing(pending)
+                secure(endpoint, null).use { socket ->
+                    pending.socket = socket
+                    checkPairing(pending)
+                    val cert = socket.session.peerCertificates[0] as X509Certificate
+                    val pin = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+                    val wire = Wire(socket)
+                    wire.output.write(HELLO)
+                    wire.output.writeByte(4)
+                    wire.output.flush()
+                    wire.response()
+                    val commitment = wire.bytes(32)
+                    val phone = randomBytes(32)
+                    wire.output.write(PairWords.hash("FlashClip/phone/v2", pin, phone, commitment))
+                    wire.output.flush()
+                    val server = wire.bytes(32)
+                    if (!equal(commitment, PairWords.hash("FlashClip/server/v2", pin, server)))
+                        throw IOException("Windows sent an invalid pairing request. Start again.")
+                    wire.output.write(phone)
+                    wire.output.flush()
+                    wire.response()
+
+                    val expected = PairWords.phrase(pin, server, phone)
+                    pairStage = PairStage.Words
+                    pairHint = "Type the three words shown on Windows."
+                    notifyListeners()
+                    val deadline = SystemClock.elapsedRealtime() + 120_000
+                    var failed = 0
+                    while (true) {
+                        checkPairing(pending)
+                        if (SystemClock.elapsedRealtime() >= deadline) throw IOException("The pairing window expired.")
+                        val entered = pending.words.poll(2, TimeUnit.SECONDS)
+                        if (entered != null && PairWords.matches(entered, expected)) break
+                        if (entered != null) {
+                            if (++failed == 5) throw IOException("Too many attempts. Open a fresh pairing window on Windows.")
+                            pairHint = "The words didn’t match. Check the order and try again."
+                            notifyListeners()
                         }
-                        return@runCatching
-                    } catch (error: Exception) { failure = error }
+                        wire.output.writeByte(0)
+                        wire.output.flush()
+                    }
+                    checkPairing(pending)
+                    pairStage = PairStage.Approval
+                    pairHint = "Words matched. Press Y in the Windows pairing window."
+                    notifyListeners()
+                    socket.soTimeout = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1).toInt()
+                    wire.output.writeByte(1)
+                    wire.string(name, 128)
+                    wire.output.flush()
+                    val computer = wire.response()
+                    val paired = Laptop(pin, wire.bytes(32), computer)
+                    checkPairing(pending)
+                    store.save(paired)
+                    laptop = paired
+                    keepReady = true
+                    revoked = false
+                    cached = endpoint
+                    retryAt = 0
+                    setStatus("Connecting to " + paired.name)
                 }
-                throw failure
             }
-            main.post { done(result) }
+            main.post {
+                if (attempt !== pending) return@post
+                attempt = null
+                pairStage = PairStage.Idle
+                pairHint = if (pending.cancelled) "" else result.exceptionOrNull()?.let {
+                    if (it is java.net.SocketTimeoutException || it is EOFException) "Pairing ended. Open a fresh pairing window on Windows."
+                    else it.message ?: "Pairing failed."
+                }.orEmpty()
+                notifyListeners()
+            }
         }
+    }
+
+    fun enterWords(words: List<String>) { attempt?.words?.offer(words) }
+
+    fun cancelPairing() {
+        val pending = attempt ?: return
+        pending.cancelled = true
+        Thread({ runCatching { pending.socket?.close() } }, "FlashClip cancel pairing").start()
+    }
+
+    private fun checkPairing(pending: PairAttempt) {
+        if (pending.cancelled) throw IOException("Pairing cancelled.")
     }
 
     fun forget(done: (Result<Unit>) -> Unit) {

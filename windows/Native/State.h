@@ -33,6 +33,7 @@ public:
     std::string invite();
     Invitation invitation() const;
     Token claim(const Invitation& expected, const std::string& name);
+    Token claimWords(const std::string& name);
     PCCERT_CONTEXT certificate() const { return cert; }
 
 private:
@@ -41,6 +42,7 @@ private:
     PCCERT_CONTEXT cert = nullptr;
     Config readConfig() const;
     void writeConfig(const Config& value) const;
+    Token savePair(Config& config, const std::string& name) const;
     void loadIdentity();
 };
 

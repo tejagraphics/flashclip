@@ -25,7 +25,7 @@ internal static class NativeTests
         {
             var (port, discovery) = await Ports(receiver, fresh);
             var baseline = Memory(receiver);
-            var pair = await Command(executable, fresh, "pair");
+            var pair = await Command(executable, fresh, "legacy-pair");
             var invite = Regex.Match(pair, @"(?m)^[a-zA-Z0-9_-]{27}\r?$").Value.Trim();
             Check(invite.Length == 27, "one-time code generated");
             var selector = Convert.FromBase64String(invite.Replace('-', '+').Replace('_', '/') + "=")[..4];
@@ -112,7 +112,61 @@ internal static class NativeTests
             await Stop(receiver, executable, fresh);
         }
         Console.WriteLine("PASS native discovery, pairing, TLS, file stream, Explorer paste, PNG, no text format, rapid transfer, pause, limit, reconnect and revoke.");
+        await WordPairing(executable, root);
         await Migration(executable, root);
+    }
+
+    private static async Task WordPairing(string executable, string root)
+    {
+        var path = Directory.CreateDirectory(Path.Combine(root, "words-" + Guid.NewGuid().ToString("N")[..8])).FullName;
+        using var receiver = Start(executable, path, "run");
+        try
+        {
+            var (port, discovery) = await Ports(receiver, path);
+            await using (var unsolicited = await TestClient.Open(port, _ => true))
+                Check(!await unsolicited.TryBeginWordPairing(), "pairing is closed by default");
+            using var console = Start(executable, path, "pair");
+            async Task<string> ReadConsole() => await console.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(6))
+                ?? throw new InvalidOperationException("Pairing console closed early.");
+            Check((await ReadConsole()).Contains("Find Windows"), "Windows pairing window ready");
+            using var udp = new UdpClient();
+            var nonce = RandomNumberGenerator.GetBytes(16);
+            byte[] request = [.. "FCLQ2"u8, .. nonce];
+            await udp.SendAsync(request, new IPEndPoint(IPAddress.Loopback, discovery));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            var response = (await udp.ReceiveAsync(timeout.Token)).Buffer;
+            Check(response[..5].SequenceEqual("FCLR2"u8.ToArray()) && response[5..21].SequenceEqual(nonce) &&
+                BinaryPrimitives.ReadUInt16BigEndian(response.AsSpan(21, 2)) == port, "word-pairing discovery");
+            TokenPin pairing = new();
+            await using (var phone = await TestClient.Open(port, cert =>
+            {
+                pairing.Pin = SHA256.HashData(cert.GetRawCertData());
+                return true;
+            }))
+            {
+                pairing.Token = await phone.PairWords(async expected =>
+                {
+                    Check((await ReadConsole()).Contains("three words"), "Windows displays three words");
+                    _ = await ReadConsole();
+                    var displayed = (await ReadConsole()).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                    Check(displayed.SequenceEqual(expected), "both peers derive the same ordered phrase");
+                    await using var intruder = await TestClient.Open(port, pairing.Matches);
+                    Check(!await intruder.TryBeginWordPairing(), "one attempt per Windows pairing window");
+                }, async () =>
+                {
+                    _ = await ReadConsole();
+                    Check((await ReadConsole()).Contains("Press Y only"), "Windows displays an explicit approval prompt");
+                    await console.StandardInput.WriteLineAsync("y");
+                    await console.StandardInput.FlushAsync();
+                });
+            }
+            Check((await ReadConsole()) == "Phone paired.", "Windows reports success");
+            await console.WaitForExitAsync();
+            await using var saved = await TestClient.Open(port, pairing.Matches);
+            Check(await saved.Authenticate(pairing.Token), "word-paired phone reconnects via the saved token");
+            Console.WriteLine("PASS word discovery, identical three-word display, one attempt, local approval and reconnect.");
+        }
+        finally { await Stop(receiver, executable, path); }
     }
 
     private static async Task Migration(string executable, string root)
@@ -163,7 +217,10 @@ internal static class NativeTests
 
     private static Process Start(string executable, string root, params string[] args)
     {
-        var start = new ProcessStartInfo(executable) { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true };
+        var start = new ProcessStartInfo(executable)
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardInput = true, CreateNoWindow = true
+        };
         foreach (var argument in new[] { "--test", root }.Concat(args)) start.ArgumentList.Add(argument);
         return Process.Start(start)!;
     }

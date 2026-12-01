@@ -1,4 +1,4 @@
-FlashClip 1.1 source
+FlashClip 1.2 source
 ====================
 
 Android shares files to the native Windows background receiver on a local
@@ -52,12 +52,16 @@ The distribution key and its password are excluded from this archive.
 Wire compatibility
 ------------------
 
-The Android app and receiver use the existing FCL1 file protocol. Discovery
-uses a directed IPv4 broadcast and a per-invitation selector. Pairing proves
-knowledge of a 128-bit one-time code secret through certificate-bound HMAC,
-then stores a random 256-bit peer token. Ongoing sessions use the pinned
-certificate and authenticated TLS. The native receiver uses TLS 1.2 via
-Schannel for compatibility with Windows 10 and Windows 11.
+The Android app and receiver use the existing FCL1 file protocol and a
+pinned certificate for previously paired devices. FCLQ2 discovers a
+receiver only while a new, two-minute Windows pairing window is open.
+During a new pairing, each peer commits to a random value before learning
+the other peer's value. The TLS certificate fingerprint is included in
+the commitments and in the resulting three-word comparison phrase.
+Android checks the entered words locally. Windows requires explicit
+approval before it issues a random 256-bit peer token. One exchange is
+allowed per Windows pairing window. Ongoing sessions use the saved
+certificate pin and token. The native receiver uses TLS 1.2 via Schannel.
 
 The receiver reuses the earlier Windows key and settings from the same
 user's DPAPI-protected state. It stores the imported certificate and key in

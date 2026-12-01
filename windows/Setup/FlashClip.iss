@@ -8,7 +8,7 @@
 [Setup]
 AppId={{DA53757E-D439-4B84-A162-BBD440BC132D}
 AppName=FlashClip
-AppVersion=1.1.0
+AppVersion=1.2.0
 AppPublisher=FlashClip
 DefaultDirName={localappdata}\Programs\FlashClip
 DefaultGroupName=FlashClip

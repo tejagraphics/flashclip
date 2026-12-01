@@ -59,6 +59,55 @@ internal sealed class TestClient(TcpClient tcp, SslStream tls) : IAsyncDisposabl
         return await Status();
     }
 
+    public async Task<byte[]> PairWords(Func<string[], Task> verify, Func<Task> approve)
+    {
+        await wire.Write([.. Wire.Hello, 4], Ct);
+        Program.Check(await Status(), "word-pairing session accepted");
+        var pin = SHA256.HashData(tls.RemoteCertificate!.GetRawCertData());
+        var commitment = await wire.Bytes(32, Ct);
+        var phone = RandomNumberGenerator.GetBytes(32);
+        byte[] Hash(string label, byte[] first, byte[]? second = null) =>
+            SHA256.HashData([.. Wire.Utf8.GetBytes(label), .. pin, .. first, .. second ?? []]);
+        await wire.Write(Hash("FlashClip/phone/v2", phone, commitment), Ct);
+        var server = await wire.Bytes(32, Ct);
+        Program.Check(commitment.SequenceEqual(Hash("FlashClip/server/v2", server)), "server commitment");
+        await wire.Write(phone, Ct);
+        Program.Check(await Status(), "word comparison started");
+        var hash = Hash("FlashClip/words/v2", server, phone);
+        var selected = new List<int>();
+        while (selected.Count < 3)
+        {
+            foreach (var value in hash)
+            {
+                var index = value % 41;
+                if (value < 246 && !selected.Contains(index)) selected.Add(index);
+                if (selected.Count == 3) break;
+            }
+            hash = Hash("FlashClip/more-words/v2", hash);
+        }
+        string[] dictionary = [
+            "original", "baby", "parent", "set", "zombies", "graySON", "SONitor", "SONny", "SONcrates",
+            "SONeybun", "SONgus", "goku", "henSON", "SONglasses", "khan", "kinsperSON", "timmy", "clowns",
+            "chum", "brainrot", "matey", "shon", "la", "woodrow", "jackSON", "boss", "tucker", "playsta",
+            "sahur", "toliver", "biSON", "daughter", "harley", "steel", "SONch", "dySON", "SONopoly",
+            "SONton", "SONflower", "SONtario", "one"
+        ];
+        await verify(selected.Select(index => dictionary[index]).ToArray());
+        await wire.Write([1, .. Text("Word pairing test")], Ct);
+        var status = Status();
+        await Task.Delay(125);
+        Program.Check(!status.IsCompleted, "the phone cannot finalize pairing without Windows approval");
+        await approve();
+        Program.Check(await status.WaitAsync(TimeSpan.FromSeconds(5)), "Windows approved word pairing");
+        return await wire.Bytes(32, Ct);
+    }
+
+    public async Task<bool> TryBeginWordPairing()
+    {
+        await wire.Write([.. Wire.Hello, 4], Ct);
+        return await Status();
+    }
+
     public async Task Ping()
     {
         await wire.Write([1], Ct);

@@ -1,4 +1,5 @@
 #include "Files.h"
+#include "Phrase.h"
 #include "State.h"
 #include "Tls.h"
 #include <process.h>
@@ -116,6 +117,7 @@ private:
     static unsigned __stdcall worker(void* data);
     void session(SOCKET socket);
     void pair(Tls& link);
+    void pairWords(Tls& link);
     void stopClients();
 };
 
@@ -125,10 +127,16 @@ void Receiver::respond(SOCKET udp, unsigned port) {
     int size = sizeof(remote);
     const auto count = recvfrom(udp, reinterpret_cast<char*>(data), sizeof(data), 0,
         reinterpret_cast<sockaddr*>(&remote), &size);
-    if (count != 25 || std::memcmp(data, "FCLQ1", 5) != 0 ||
-        std::memcmp(data + 21, state.fingerprint.data(), 4) != 0 || !onLink(remote, nullptr, state.test)) return;
+    const bool pairing = count == 21 && std::memcmp(data, "FCLQ2", 5) == 0;
+    const bool knownPeer = count == 25 && std::memcmp(data, "FCLQ1", 5) == 0 &&
+        std::memcmp(data + 21, state.fingerprint.data(), 4) == 0;
+    if ((!pairing && !knownPeer) || !onLink(remote, nullptr, state.test)) return;
+    if (pairing) {
+        PairConsole console(state.objectPrefix, false);
+        if (!console.valid() || console.step() != PairWaiting) return;
+    }
     BYTE response[280]{};
-    std::memcpy(response, "FCLR1", 5);
+    std::memcpy(response, pairing ? "FCLR2" : "FCLR1", 5);
     std::memcpy(response + 5, data + 5, 16);
     response[21] = static_cast<BYTE>(port >> 8);
     response[22] = static_cast<BYTE>(port);
@@ -215,7 +223,12 @@ void Receiver::session(SOCKET connection) {
     link.read(hello, sizeof(hello));
     if (std::memcmp(hello, "FCL1", 4) != 0) return;
     const auto mode = link.number(1);
-    if (mode == 1) { pair(link); return; }
+    if (mode == 1) {
+        if (state.test) pair(link);
+        else link.reply(false, "Update FlashClip on Android to pair using words.");
+        return;
+    }
+    if (mode == 4) { pairWords(link); return; }
     if (mode != 2) return;
     Token token{};
     link.read(token.data(), token.size());
@@ -253,6 +266,54 @@ void Receiver::session(SOCKET connection) {
         default:
             return;
         }
+    }
+}
+
+void Receiver::pairWords(Tls& link) {
+    PairConsole console(state.objectPrefix, false);
+    if (!console.valid() || !console.advance(PairWaiting, PairClaimed)) {
+        link.reply(false, "Open a fresh FlashClip Pair Phone window on Windows.");
+        return;
+    }
+    try {
+        link.timeout(7000);
+        Token server{}, phone{}, phoneCommit{};
+        randomBytes(server.data(), static_cast<ULONG>(server.size()));
+        const auto commitment = phraseHash("FlashClip/server/v2", state.fingerprint, server);
+        link.reply(true);
+        link.write(commitment.data(), commitment.size());
+        link.read(phoneCommit.data(), phoneCommit.size());
+        link.write(server.data(), server.size());
+        link.read(phone.data(), phone.size());
+        const auto expected = phraseHash("FlashClip/phone/v2", state.fingerprint, phone, &commitment);
+        ensure(equalSecret(phoneCommit.data(), expected.data(), expected.size()), "Could not verify this pairing request.");
+        console.show(phraseWords(state.fingerprint, server, phone));
+        ensure(console.valid() && console.advance(PairClaimed, PairWords), "This pairing window has closed.");
+        link.reply(true);
+
+        for (;;) {
+            // Android sends a keepalive while the user types. Each read is bounded.
+            ensure(console.valid() && console.step() == PairWords && !stopping, "This pairing window has closed.");
+            const auto message = link.number(1);
+            if (message == 1) break;
+            ensure(message == 0, "This pairing request was cancelled.");
+        }
+        const auto phoneName = link.text(128);
+        const auto printable = wide(phoneName);
+        ensure(!printable.empty() && std::none_of(printable.begin(), printable.end(), [](wchar_t c) {
+            return c < 32 || (c >= 127 && c <= 159);
+        }), "Invalid phone name.");
+        ensure(console.valid() && console.advance(PairWords, PairPhoneReady), "This pairing window has closed.");
+        while (console.valid() && console.step() == PairPhoneReady && !stopping) Sleep(45);
+        ensure(console.valid() && !stopping && console.advance(PairApproved, PairFinishing), "This pairing was not approved on Windows.");
+        const auto token = state.claimWords(phoneName);
+        console.advance(PairFinishing, PairDone);
+        link.reply(true, name);
+        link.write(token.data(), token.size());
+    } catch (const std::runtime_error& error) {
+        const auto stage = console.step();
+        if (stage != PairDone) console.advance(stage, PairClosed);
+        link.reply(false, error.what());
     }
 }
 
@@ -409,6 +470,11 @@ int commandLine(int count, wchar_t** args) {
     }
     State state(root, test);
     if (command == L"pair") {
+        ensure(!state.settings().paired, "A phone is already paired. Use revoke to remove its access.");
+        PairConsole console(state.objectPrefix, true);
+        if (!running.valid()) launchReceiver(root, test);
+        console.interact();
+    } else if (command == L"legacy-pair" && test) {
         const auto code = state.invite();
         if (!running.valid()) launchReceiver(root, test);
         print("Enter this one-time code in FlashClip on Android within five minutes:\r\n" + code + "\r\n");

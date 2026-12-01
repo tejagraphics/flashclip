@@ -8,8 +8,6 @@ import java.io.IOException
 import java.nio.charset.CharacterCodingException
 import java.security.MessageDigest
 import java.security.SecureRandom
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.SSLSocket
 
 internal val HELLO = byteArrayOf(70, 67, 76, 49)
@@ -54,12 +52,6 @@ internal fun decode(bytes: ByteArray): String = try {
 }
 
 internal fun randomBytes(length: Int): ByteArray = ByteArray(length).also(RANDOM::nextBytes)
-
-internal fun proof(secret: ByteArray, server: Boolean, client: ByteArray, nonce: ByteArray, fingerprint: ByteArray): ByteArray =
-    Mac.getInstance("HmacSHA256").run {
-        init(SecretKeySpec(secret, "HmacSHA256"))
-        doFinal(HELLO + byteArrayOf(if (server) 1 else 2) + client + nonce + fingerprint)
-    }
 
 internal fun equal(left: ByteArray, right: ByteArray): Boolean = MessageDigest.isEqual(left, right)
 
