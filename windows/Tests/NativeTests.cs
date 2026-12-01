@@ -200,6 +200,7 @@ internal static class NativeTests
                     return window != IntPtr.Zero && Text(window, 10).Contains("Receiver running");
                 }, "receiver status when reopening setup");
                 Click(window, 5);
+                await WaitFor(() => Text(window, 11).Contains("Stop requested"), "setup sends the stop request");
                 await receiver.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(8));
                 await WaitFor(() => Text(window, 10).Contains("Receiver stopped"), "stop receiver from setup");
                 Click(window, 5);

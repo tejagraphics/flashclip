@@ -11,7 +11,7 @@ public:
 
 class Tls {
 public:
-    Tls(SOCKET socket, Credential& credential);
+    Tls(SOCKET socket, Credential& credential, HANDLE cancelled);
     ~Tls();
     Tls(const Tls&) = delete;
 
@@ -24,6 +24,9 @@ public:
 
 private:
     SOCKET socket;
+    HANDLE cancelled;
+    Handle activity;
+    DWORD waitTime = 7000;
     CtxtHandle context{};
     SecPkgContext_StreamSizes sizes{};
     Bytes incoming;
@@ -34,5 +37,6 @@ private:
     void receive(size_t limit);
     void send(const BYTE* data, size_t size);
     void decrypt();
+    void wait(ULONGLONG deadline);
 };
 

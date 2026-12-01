@@ -24,7 +24,10 @@ Credential::Credential(PCCERT_CONTEXT certificate) {
 
 Credential::~Credential() { FreeCredentialsHandle(&value); }
 
-Tls::Tls(SOCKET connection, Credential& credential) : socket(connection) {
+Tls::Tls(SOCKET connection, Credential& credential, HANDLE cancellation)
+    : socket(connection), cancelled(cancellation), activity(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {
+    ensure(activity.valid() && WSAEventSelect(socket, activity.value, FD_READ | FD_WRITE | FD_CLOSE) == 0,
+        "Could not watch the encrypted connection.");
     SecInvalidateHandle(&context);
     timeout(7000);
     const auto deadline = GetTickCount64() + 7000;
@@ -75,14 +78,28 @@ Tls::Tls(SOCKET connection, Credential& credential) : socket(connection) {
 Tls::~Tls() { DeleteSecurityContext(&context); }
 
 void Tls::timeout(DWORD milliseconds) {
-    ensure(setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&milliseconds), sizeof(milliseconds)) == 0
-        && setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&milliseconds), sizeof(milliseconds)) == 0,
-        "Could not configure the connection timeout.");
+    waitTime = milliseconds;
+}
+
+void Tls::wait(ULONGLONG deadline) {
+    const auto now = GetTickCount64();
+    ensure(now < deadline, "The connection timed out.");
+    const HANDLE events[]{cancelled, activity.value};
+    const auto result = WaitForMultipleObjects(2, events, FALSE, static_cast<DWORD>(deadline - now));
+    ensure(result == WAIT_OBJECT_0 + 1, "The connection closed or timed out.");
+    WSANETWORKEVENTS changes{};
+    ensure(WSAEnumNetworkEvents(socket, activity.value, &changes) == 0, "The connection closed.");
 }
 
 void Tls::send(const BYTE* data, size_t size) {
+    const auto deadline = GetTickCount64() + waitTime;
     while (size) {
+        ensure(WaitForSingleObject(cancelled, 0) == WAIT_TIMEOUT, "The connection closed.");
         const int result = ::send(socket, reinterpret_cast<const char*>(data), static_cast<int>(size), 0);
+        if (result == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) {
+            wait(deadline);
+            continue;
+        }
         ensure(result > 0, "The phone disconnected.");
         data += result;
         size -= result;
@@ -94,7 +111,14 @@ void Tls::receive(size_t limit) {
     ensure(used < limit, "TLS record too large.");
     const auto count = std::min<size_t>(limit - used, 18 * 1024);
     incoming.resize(used + count);
-    const int result = recv(socket, reinterpret_cast<char*>(incoming.data() + used), static_cast<int>(count), 0);
+    const auto deadline = GetTickCount64() + waitTime;
+    int result;
+    for (;;) {
+        ensure(WaitForSingleObject(cancelled, 0) == WAIT_TIMEOUT, "The connection closed.");
+        result = recv(socket, reinterpret_cast<char*>(incoming.data() + used), static_cast<int>(count), 0);
+        if (result != SOCKET_ERROR || WSAGetLastError() != WSAEWOULDBLOCK) break;
+        wait(deadline);
+    }
     ensure(result > 0, "The phone disconnected.");
     incoming.resize(used + result);
 }

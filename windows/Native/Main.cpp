@@ -102,13 +102,14 @@ public:
     void run(HANDLE stop, HANDLE changed);
 
 private:
-    struct Job { Receiver* app; size_t slot; SOCKET socket; };
+    struct Job { Receiver* app; size_t slot; SOCKET socket; HANDLE cancelled; };
     State& state;
     Clipboard clipboard;
     Credential credential;
     std::string name;
     SRWLOCK guard = SRWLOCK_INIT;
     std::array<SOCKET, socketLimit> clients;
+    std::array<HANDLE, socketLimit> cancellations{};
     SOCKET active = INVALID_SOCKET;
     Token activeToken{};
     std::atomic_bool stopping = false;
@@ -116,10 +117,11 @@ private:
     void respond(SOCKET udp, unsigned port);
     void acceptClient(SOCKET tcp);
     static unsigned __stdcall worker(void* data);
-    void session(SOCKET socket);
+    void session(SOCKET socket, HANDLE cancelled);
     void pair(Tls& link);
     void pairWords(Tls& link);
     void stopClients();
+    void interrupt(SOCKET socket);
 };
 
 void Receiver::respond(SOCKET udp, unsigned port) {
@@ -155,18 +157,20 @@ void Receiver::acceptClient(SOCKET tcp) {
     if (getsockname(socket.value, reinterpret_cast<sockaddr*>(&local), &size) != 0 ||
         !onLink(remote, &local, state.test)) return;
 
-    // Accepted sockets inherit the listener's nonblocking mode. Only the bounded worker uses blocking I/O.
-    u_long blocking = 0;
-    if (WSAEventSelect(socket.value, nullptr, 0) != 0 || ioctlsocket(socket.value, FIONBIO, &blocking) != 0) return;
+    // Remove the inherited listener event before this worker installs its own.
+    if (WSAEventSelect(socket.value, nullptr, 0) != 0) return;
     BOOL enabled = TRUE;
     setsockopt(socket.value, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&enabled), sizeof(enabled));
     setsockopt(socket.value, SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<const char*>(&enabled), sizeof(enabled));
     Lock lock(guard);
     const auto position = std::find(clients.begin(), clients.end(), INVALID_SOCKET);
     if (position == clients.end()) return;
-    auto data = new Job{this, static_cast<size_t>(position - clients.begin()), socket.value};
+    const auto cancelled = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!cancelled) return;
+    auto data = new Job{this, static_cast<size_t>(position - clients.begin()), socket.value, cancelled};
     const auto thread = reinterpret_cast<HANDLE>(_beginthreadex(nullptr, 0, worker, data, 0, nullptr));
-    if (!thread) { delete data; return; }
+    if (!thread) { CloseHandle(cancelled); delete data; return; }
+    cancellations[position - clients.begin()] = cancelled;
     *position = socket.release();
     CloseHandle(thread);
 }
@@ -174,11 +178,13 @@ void Receiver::acceptClient(SOCKET tcp) {
 unsigned __stdcall Receiver::worker(void* argument) {
     const auto job = *static_cast<Job*>(argument);
     delete static_cast<Job*>(argument);
-    try { job.app->session(job.socket); }
+    try { job.app->session(job.socket, job.cancelled); }
     catch (const std::exception&) { }
     Lock lock(job.app->guard);
     if (job.app->active == job.socket) job.app->active = INVALID_SOCKET;
     closesocket(job.socket);
+    CloseHandle(job.cancelled);
+    job.app->cancellations[job.slot] = nullptr;
     job.app->clients[job.slot] = INVALID_SOCKET;
     return 0;
 }
@@ -218,8 +224,8 @@ void Receiver::pair(Tls& link) {
     }
 }
 
-void Receiver::session(SOCKET connection) {
-    Tls link(connection, credential);
+void Receiver::session(SOCKET connection, HANDLE cancelled) {
+    Tls link(connection, credential, cancelled);
     char hello[4]{};
     link.read(hello, sizeof(hello));
     if (std::memcmp(hello, "FCL1", 4) != 0) return;
@@ -241,7 +247,7 @@ void Receiver::session(SOCKET connection) {
     {
         Lock lock(guard);
         if (stopping) return;
-        if (active != INVALID_SOCKET) shutdown(active, SD_BOTH);
+        if (active != INVALID_SOCKET) interrupt(active);
         active = connection;
         activeToken = token;
     }
@@ -318,12 +324,17 @@ void Receiver::pairWords(Tls& link) {
     }
 }
 
+void Receiver::interrupt(SOCKET socket) {
+    const auto position = std::find(clients.begin(), clients.end(), socket);
+    if (position != clients.end()) SetEvent(cancellations[position - clients.begin()]);
+}
+
 void Receiver::stopClients() {
     stopping = true;
     {
         Lock lock(guard);
         active = INVALID_SOCKET;
-        for (auto socket : clients) if (socket != INVALID_SOCKET) shutdown(socket, SD_BOTH);
+        for (auto socket : clients) if (socket != INVALID_SOCKET) interrupt(socket);
     }
     for (;;) {
         {
@@ -372,7 +383,7 @@ void Receiver::run(HANDLE stop, HANDLE changed) {
                 Lock lock(guard);
                 if (active != INVALID_SOCKET &&
                     (!config.paired || !equalSecret(config.token.data(), activeToken.data(), activeToken.size()))) {
-                    shutdown(active, SD_BOTH);
+                    interrupt(active);
                     active = INVALID_SOCKET;
                 }
             } else if (ready == WAIT_OBJECT_0 + 2) {
@@ -408,15 +419,26 @@ std::wstring prefixFor(const std::wstring& root, bool test) {
     return L"Local\\FlashClip.Native." + std::to_wstring(hash);
 }
 
+bool receiverRunning(const std::wstring& prefix) {
+    Handle receiver(OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, (prefix + L".Run").c_str()));
+    if (!receiver.valid()) return false;
+    const auto wait = WaitForSingleObject(receiver.value, 0);
+    if (wait == WAIT_TIMEOUT) return true;
+    if (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED) ReleaseMutex(receiver.value);
+    return false;
+}
+
 int run(const std::wstring& root, bool test) {
     const auto prefix = prefixFor(root, test);
-    Handle mutex(CreateMutexW(nullptr, TRUE, (prefix + L".Run").c_str()));
-    const auto error = GetLastError();
+    Handle mutex(CreateMutexW(nullptr, FALSE, (prefix + L".Run").c_str()));
     ensure(mutex.valid(), "Could not reserve the FlashClip receiver.");
-    if (error == ERROR_ALREADY_EXISTS) return 0;
+    const auto ownership = WaitForSingleObject(mutex.value, 0);
+    if (ownership == WAIT_TIMEOUT) return 0;
+    ensure(ownership == WAIT_OBJECT_0 || ownership == WAIT_ABANDONED, "Could not lock the FlashClip receiver.");
     Handle stop(CreateEventW(nullptr, TRUE, FALSE, (prefix + L".Stop").c_str()));
     Handle changed(CreateEventW(nullptr, FALSE, FALSE, (prefix + L".Changed").c_str()));
     ensure(stop.valid() && changed.valid(), "Could not initialize FlashClip controls.");
+    ResetEvent(stop.value);
     State state(root, test);
     Wsa wsa;
     const auto owner = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
@@ -536,8 +558,7 @@ private:
         if (force || GetTickCount64() >= nextPoll) {
             nextPoll = GetTickCount64() + 1000;
             config = state.settings();
-            Handle receiver(OpenMutexW(SYNCHRONIZE, FALSE, (state.objectPrefix + L".Run").c_str()));
-            running = receiver.valid();
+            running = receiverRunning(state.objectPrefix);
             const auto text = config.paired ? L"Paired phone: " + wide(config.name) : L"No phone paired";
             if (text != deviceText) SetWindowTextW(device, (deviceText = text).c_str());
             const auto label = std::wstring(running ? L"Receiver running" : L"Receiver stopped") +
@@ -576,9 +597,8 @@ private:
     void command(int id) {
         notice.clear();
         if (id == 1 && !pairing && !state.settings().paired) {
-            Handle receiver(OpenMutexW(SYNCHRONIZE, FALSE, (state.objectPrefix + L".Run").c_str()));
             pairing = std::make_unique<PairConsole>(state.objectPrefix, true);
-            if (!receiver.valid()) launchReceiver(state.root, state.test);
+            if (!receiverRunning(state.objectPrefix)) launchReceiver(state.root, state.test);
         } else if (id == 2 && pairing && pairing->valid()) {
             pairing->advance(PairPhoneReady, PairApproved);
         } else if (id == 3 && state.settings().paired && MessageBoxW(window,
@@ -593,8 +613,13 @@ private:
             notice = L"Pairing cancelled.";
         } else if (id == 5 && !pairing) {
             Handle event(OpenEventW(EVENT_MODIFY_STATE, FALSE, (state.objectPrefix + L".Stop").c_str()));
-            if (event.valid()) SetEvent(event.value);
-            else launchReceiver(state.root, state.test);
+            if (event.valid() && receiverRunning(state.objectPrefix)) {
+                ensure(SetEvent(event.value), "Could not stop the receiver.");
+                notice = L"Stop requested.";
+            } else {
+                launchReceiver(state.root, state.test);
+                notice = L"Start requested.";
+            }
         } else if (id == 6) {
             state.configure(!state.settings().enabled, 0, false);
         }
@@ -638,9 +663,9 @@ int commandLine(int count, wchar_t** args) {
         print("FlashClip commands: setup, pair, status, start, stop, pause, resume, limit <MiB>, revoke.\r\n");
         return 0;
     }
-    Handle running(OpenMutexW(SYNCHRONIZE, FALSE, (prefix + L".Run").c_str()));
+    const bool running = receiverRunning(prefix);
     if (command == L"start") {
-        if (!running.valid()) launchReceiver(root, test);
+        if (!running) launchReceiver(root, test);
         print("FlashClip background start requested.\r\n");
         return 0;
     }
@@ -649,15 +674,15 @@ int commandLine(int count, wchar_t** args) {
     if (command == L"pair") {
         ensure(!state.settings().paired, "A phone is already paired. Use revoke to remove its access.");
         PairConsole console(state.objectPrefix, true);
-        if (!running.valid()) launchReceiver(root, test);
+        if (!running) launchReceiver(root, test);
         console.interact();
     } else if (command == L"legacy-pair" && test) {
         const auto code = state.invite();
-        if (!running.valid()) launchReceiver(root, test);
+        if (!running) launchReceiver(root, test);
         print("Enter this one-time code in FlashClip on Android within five minutes:\r\n" + code + "\r\n");
     } else if (command == L"status") {
         const auto config = state.settings();
-        print(std::string(running.valid() ? "Receiver running" : "Receiver stopped") +
+        print(std::string(running ? "Receiver running" : "Receiver stopped") +
             (config.enabled ? "\r\nFile transfers enabled" : "\r\nFile transfers paused") +
             "\r\nBatch limit: " + std::to_string(config.limitMiB) + " MiB\r\n" +
             (config.paired ? "Paired: " + config.name : "No phone paired") + "\r\n");
