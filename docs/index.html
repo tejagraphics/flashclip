@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Send files from Android to the Windows clipboard over Wi-Fi. Download FlashClip for Windows and Android and pair once.">
+  <meta name="theme-color" content="#10162f">
+  <title>FlashClip — Android files to your Windows clipboard</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="top">
+    <nav class="wrap nav" aria-label="Main">
+      <a class="brand" href="./"><span class="mark" aria-hidden="true"></span>FlashClip</a>
+      <div class="nav-links">
+        <a href="#downloads">Downloads</a>
+        <a href="#setup">Setup</a>
+        <a href="https://github.com/tejagraphics/flashclip">GitHub</a>
+      </div>
+    </nav>
+    <div class="wrap hero">
+      <div>
+        <h1>Android files.<br><em>Windows clipboard.</em></h1>
+        <p>Share a file with FlashClip on Android, then paste it into File Explorer. Both devices use your local network.</p>
+        <a class="button primary" href="#downloads">Get FlashClip</a>
+      </div>
+      <div class="diagram" aria-label="A file moves from the Android share menu to the Windows clipboard over the local network" role="img">
+        <div class="phone">
+          <div class="screen">
+            <span class="speaker"></span>
+            <span class="device-label">Android</span>
+            <span class="sheet"><span class="file"></span><span>Share a file</span></span>
+          </div>
+        </div>
+        <div class="signal"><span></span><span></span><span></span></div>
+        <div class="monitor">
+          <div class="screen">
+            <span class="device-label">Windows</span>
+            <span class="keys"><kbd>Ctrl</kbd><span>+</span><kbd>V</kbd></span>
+          </div>
+          <span class="stand"></span>
+        </div>
+        <span class="network">Local network</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section id="downloads" class="downloads" aria-labelledby="downloads-title">
+      <div class="section-title">
+        <h2 id="downloads-title">Choose your device</h2>
+        <a class="version" href="https://github.com/tejagraphics/flashclip/releases/tag/v1.1.0">Version 1.1.0</a>
+      </div>
+      <div class="cards">
+        <article class="download-card">
+          <span class="platform-icon windows" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <h3>Windows</h3>
+          <p>Windows 10 or 11, x64</p>
+          <a class="button dark" href="https://github.com/tejagraphics/flashclip/releases/download/v1.1.0/FlashClip-Setup-x64.exe">Download Windows installer</a>
+          <small>EXE · 2.2 MB · Unsigned installer</small>
+        </article>
+        <article class="download-card">
+          <span class="platform-icon android" aria-hidden="true"><i></i><i></i></span>
+          <h3>Android</h3>
+          <p>Android 8 or newer</p>
+          <a class="button dark" href="https://github.com/tejagraphics/flashclip/releases/download/v1.1.0/FlashClip-Android.apk">Download Android APK</a>
+          <small>APK · 681 KB · Signed app package</small>
+          <div class="phone-qr">
+            <img src="./phone-qr.png" width="88" height="88" alt="">
+            <span>Open this page<br>on your phone</span>
+          </div>
+        </article>
+      </div>
+      <p class="support-links"><a href="https://github.com/tejagraphics/flashclip/releases/download/v1.1.0/FlashClip-Guide.txt">Installation guide</a><a href="https://github.com/tejagraphics/flashclip/releases/download/v1.1.0/FlashClip-Source.zip">Source ZIP</a><a href="https://github.com/tejagraphics/flashclip/releases/download/v1.1.0/SHA256SUMS.txt">SHA-256 checksums</a></p>
+    </section>
+    <section id="setup" class="setup" aria-labelledby="setup-title">
+      <div class="section-title"><h2 id="setup-title">Install, pair, share</h2></div>
+      <ol>
+        <li>
+          <div>
+            <h3>Install on both devices</h3>
+            <p>Run the Windows installer. Open the APK download on Android and follow the install prompt. If you’re upgrading, exit the old Windows receiver before installing over the existing apps.</p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <h3>Pair once</h3>
+            <p>Connect both devices to the same Wi-Fi. On Windows, open <strong>FlashClip Pair Phone</strong> from Start. Enter its code in FlashClip on Android.</p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <h3>Share a file, then paste</h3>
+            <p>Choose <strong>Share</strong> and select <strong>FlashClip</strong> on Android. Open File Explorer on Windows and press <kbd>Ctrl</kbd> + <kbd>V</kbd>.</p>
+          </div>
+        </li>
+      </ol>
+    </section>
+    <section class="details" aria-label="Troubleshooting">
+      <details>
+        <summary>How do I tell if FlashClip is running?</summary>
+        <p>On Windows, open Task Manager and look for <strong>FlashClip.exe</strong> under <strong>Details</strong>. You can start the receiver by opening FlashClip from the Start menu.</p>
+      </details>
+      <details>
+        <summary>What if the devices cannot connect?</summary>
+        <p>Check that both devices use the same trusted local network and that the receiver is running. If Windows Firewall prompts you, use the Private network option on your trusted network. Some guest networks block connections between devices.</p>
+      </details>
+      <details>
+        <summary>What can I share?</summary>
+        <p>Share files, photos, screenshots, documents, or several files at once. FlashClip 1.1 supports file shares.</p>
+      </details>
+    </section>
+  </main>
+  <footer class="wrap footer">
+    <span class="brand"><span class="mark" aria-hidden="true"></span>FlashClip</span>
+    <a href="https://github.com/tejagraphics/flashclip/releases">Releases on GitHub</a>
+  </footer>
+</body>
+</html>

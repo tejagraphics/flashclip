@@ -1,0 +1,10 @@
+# Build outputs, local SDK configuration and signing material
+**/bin/
+**/obj/
+**/build/
+**/.gradle/
+**/local.properties
+*.jks
+*.p12
+*.apk
+
