@@ -7,6 +7,7 @@
   <meta name="theme-color" content="#10162f">
   <title>FlashClip — Android files to your Windows clipboard</title>
   <link rel="stylesheet" href="./styles.css">
+  <script defer src="./analytics.js"></script>
 </head>
 <body>
   <header class="top">
@@ -56,14 +57,14 @@
           <span class="platform-icon windows" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
           <h3>Windows</h3>
           <p>Windows 10 or 11, x64</p>
-          <a class="button dark" href="https://github.com/tejagraphics/flashclip/releases/download/v1.3.0/FlashClip-Setup-x64.exe">Download Windows installer</a>
+          <a class="button dark" data-download="windows" href="https://github.com/tejagraphics/flashclip/releases/download/v1.3.0/FlashClip-Setup-x64.exe">Download Windows installer</a>
           <small>EXE · 2.2 MB · Unsigned installer</small>
         </article>
         <article class="download-card">
           <span class="platform-icon android" aria-hidden="true"><i></i><i></i></span>
           <h3>Android</h3>
           <p>Android 8 or newer</p>
-          <a class="button dark" href="https://github.com/tejagraphics/flashclip/releases/download/v1.3.0/FlashClip-Android.apk">Download Android APK</a>
+          <a class="button dark" data-download="android" href="https://github.com/tejagraphics/flashclip/releases/download/v1.3.0/FlashClip-Android.apk">Download Android APK</a>
           <small>APK · Signed app package</small>
           <div class="phone-qr">
             <img src="./phone-qr.png" width="88" height="88" alt="">
@@ -119,8 +120,17 @@
       </details>
     </section>
   </main>
+  <section class="wrap analytics-panel" id="analytics-panel" aria-labelledby="analytics-title" hidden>
+    <h2 id="analytics-title">Help us understand site usage</h2>
+    <p>Optional Google Analytics measures visits and clicks on the Windows and Android download buttons. You can change your choice anytime.</p>
+    <div class="analytics-actions">
+      <button class="button dark" id="analytics-allow" type="button">Allow analytics</button>
+      <button class="button analytics-secondary" id="analytics-decline" type="button">Decline</button>
+    </div>
+  </section>
   <footer class="wrap footer">
     <span class="brand"><span class="mark" aria-hidden="true"></span>FlashClip</span>
+    <button class="analytics-settings" id="analytics-settings" type="button" aria-controls="analytics-panel" aria-expanded="false" hidden>Analytics settings</button>
     <a href="https://github.com/tejagraphics/flashclip/releases">Releases on GitHub</a>
   </footer>
 </body>

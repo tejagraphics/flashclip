@@ -85,7 +85,14 @@ h3 { font-size: 1.16rem; letter-spacing: -.025em; }
 .details details { border-bottom: 1px solid var(--line); }
 .details summary { padding: .85rem .1rem; cursor: pointer; font-weight: 650; }
 .details p { padding: 0 .1rem 1rem; max-width: 67ch; }
-.footer { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding-block: 1.1rem 1.6rem; border-top: 1px solid var(--line); font-size: .91rem; }
+.footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding-block: 1.1rem 1.6rem; border-top: 1px solid var(--line); font-size: .91rem; }
+.analytics-panel { margin-bottom: 1.5rem; padding: 1.1rem; border: 1px solid var(--line); border-radius: .75rem; background: white; }
+.analytics-panel h2 { font-size: 1.25rem; }
+.analytics-panel p { margin: .5rem 0 .85rem; color: var(--muted); line-height: 1.55; }
+.analytics-actions { display: flex; flex-wrap: wrap; gap: .65rem; }
+.analytics-actions button, .analytics-settings { font: inherit; cursor: pointer; border: 0; }
+.analytics-secondary { background: #e8edfb; color: var(--ink); }
+.analytics-settings { padding: .3rem .2rem; background: transparent; color: inherit; text-decoration: underline; text-underline-offset: .22em; }
 @media (max-width: 55rem) { .phone-qr { display: none; } }
 @media (max-width: 49rem) {
   .hero { grid-template-columns: 1fr; gap: 1.6rem; }
